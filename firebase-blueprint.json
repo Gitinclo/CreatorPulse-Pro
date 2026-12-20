@@ -1,0 +1,152 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated CreatorPulse Pro studio user profile and COPPA/OSA age-assurance state.",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "description": "Creator display name (0-120 chars)" },
+        "email": { "type": "string", "description": "Creator verified email address (3-254 chars)" },
+        "photoUrl": { "type": "string", "description": "Profile avatar URL (0-2048 chars)" },
+        "ageAssured": { "type": "boolean", "description": "COPPA/UK OSA creator age-assurance confirmation" },
+        "preferredFormat": { "type": "string", "enum": ["16:9", "9:16"], "description": "Default aspect ratio" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())" }
+      },
+      "required": ["createdAt", "updatedAt"]
+    },
+    "StudioProject": {
+      "title": "StudioProject",
+      "description": "4K 120/60 FPS YouTube video studio project, structured storyboard, and compliance flags.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Project title (1-200 chars)" },
+        "niche": { "type": "string", "description": "Channel niche (1-100 chars)" },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
+        "targetFrameRate": { "type": "integer", "enum": [60, 120] },
+        "scenes": { "type": "array", "description": "Bounded storyboard scene objects (max 200)" },
+        "seoMetadata": { "type": "object", "description": "SEO metadata map (max 20 keys)" },
+        "containsSyntheticMedia": { "type": "boolean" },
+        "selfDeclaredMadeForKids": { "type": "boolean" },
+        "originalityScore": { "type": "integer", "description": "YPP originality score 0-100" },
+        "adSuitabilityPassed": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["DRAFT", "GENERATING", "READY", "RENDERED", "PUBLISHED", "ARCHIVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title", "niche", "aspectRatio", "targetFrameRate", "scenes",
+        "containsSyntheticMedia", "selfDeclaredMadeForKids",
+        "originalityScore", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "RightsLedgerEntry": {
+      "title": "RightsLedgerEntry",
+      "description": "Append-only commercial-rights and provenance entry for each generated or imported asset.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "assetType": { "type": "string", "enum": ["SCRIPT", "VOICE", "IMAGE", "MUSIC", "VIDEO"] },
+        "sourceModelOrLicense": { "type": "string" },
+        "commercialRightsAttested": { "type": "boolean" },
+        "attributionNote": { "type": "string" },
+        "assetSha256": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["assetType", "sourceModelOrLicense", "commercialRightsAttested", "createdAt"]
+    },
+    "ConsentLog": {
+      "title": "ConsentLog",
+      "description": "Append-only India DPDP Act granular biometric voice and AI processor consent audit trail.",
+      "type": "object",
+      "properties": {
+        "biometricVoiceConsent": { "type": "boolean" },
+        "processorDisclosureVersion": { "type": "string" },
+        "consentAction": { "type": "string", "enum": ["GRANTED", "REVOKED", "UPDATED"] },
+        "consentScope": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["biometricVoiceConsent", "processorDisclosureVersion", "consentAction", "createdAt"]
+    },
+    "CostMeteringRecord": {
+      "title": "CostMeteringRecord",
+      "description": "Append-only transparent USD fiat pre-render cost estimate record.",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "currency": { "type": "string", "enum": ["USD"] },
+        "textTokensUsd": { "type": "number" },
+        "ttsAudioUsd": { "type": "number" },
+        "imageRendersUsd": { "type": "number" },
+        "computeTimeUsd": { "type": "number" },
+        "totalEstimatedUsd": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["currency", "textTokensUsd", "ttsAudioUsd", "imageRendersUsd", "computeTimeUsd", "totalEstimatedUsd", "createdAt"]
+    },
+    "Entitlement": {
+      "title": "Entitlement",
+      "description": "Server-verified Google Play Billing subscription entitlement (client read-only).",
+      "type": "object",
+      "properties": {
+        "tier": { "type": "string" },
+        "active": { "type": "boolean" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tier", "active"]
+    },
+    "MediaJob": {
+      "title": "MediaJob",
+      "description": "Server-managed async cloud media synthesis job status (client read-only).",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string" },
+        "outputPath": { "type": "string" }
+      },
+      "required": ["status"]
+    },
+    "PrivateToken": {
+      "title": "PrivateToken",
+      "description": "Server-only KMS-encrypted YouTube OAuth refresh token (zero client access).",
+      "type": "object",
+      "properties": {
+        "encryptedRefreshToken": { "type": "string" }
+      },
+      "required": ["encryptedRefreshToken"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile document isolated by authenticated UID."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudioProject" },
+      "description": "User-scoped 4K video studio projects and storyboards."
+    },
+    "/users/{userId}/rights_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/RightsLedgerEntry" },
+      "description": "Append-only commercial-rights and SHA-256 provenance ledger."
+    },
+    "/users/{userId}/consent_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ConsentLog" },
+      "description": "Append-only India DPDP biometric and AI processor consent logs."
+    },
+    "/users/{userId}/cost_metering/{recordId}": {
+      "schema": { "$ref": "#/entities/CostMeteringRecord" },
+      "description": "Append-only real-fiat USD cost metering records."
+    },
+    "/users/{userId}/entitlements/{entitlementId}": {
+      "schema": { "$ref": "#/entities/Entitlement" },
+      "description": "Client read-only server-verified Play Billing entitlements."
+    },
+    "/users/{userId}/media_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/MediaJob" },
+      "description": "Client read-only async cloud media job status."
+    },
+    "/users/{userId}/private_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/PrivateToken" },
+      "description": "Strictly server-only encrypted OAuth tokens."
+    }
+  }
+}

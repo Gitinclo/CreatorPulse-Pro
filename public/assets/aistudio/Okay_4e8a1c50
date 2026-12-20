@@ -1,0 +1,114 @@
+﻿Because CreatorPulse Pro already uses Firebase Authentication (Google Sign-In), Firebase App Check, and a user-scoped Firestore database (with a provisioned custom database ID), the cleanest backend architecture is Firebase Cloud Functions (2nd Gen, TypeScript) + Cloud Run backed by Google Cloud Secret Manager and Cloud KMS. This avoids duplicating auth infrastructure while closing the exact Android boundaries flagged in the plan: direct YouTube Data API v3 uploads, external AI video/music generation endpoints, and server-side billing webhooks.
+1. Backend Service Architecture (creatorpulse-backend)
+Backend Module
+	Android Gap Resolved
+	Core Mechanism & Guardrails
+	YouTube Publishing Proxy
+	Keeps YouTube OAuth client secrets and refresh tokens off the Android APK.
+	Exchanges server-side auth codes, encrypts refresh tokens via Cloud KMS, and initiates YouTube Data API v3 resumable upload sessions directly from the device to YouTube while enforcing containsSyntheticMedia and selfDeclaredMadeForKids metadata.
+	Play Billing & Entitlements
+	Replaces client-trusted subscriptions and keeps local billing previews strictly debug-only.
+	Verifies Google Play purchase tokens via Google Play Developer API, processes Real-Time Developer Notifications (RTDN) over Pub/Sub with idempotency keys, and writes authoritative entitlements to Firestore (PCI DSS v4.0.1 compliant—zero raw payment data).
+	AI Video & Music Job Orchestrator
+	Proxies third-party AI video/BGM generation APIs that cannot safely ship keys on Android.
+	Checks pre-job USD fiat cost caps against user Cost Metering Records, dispatches async jobs, verifies HMAC webhook signatures, validates callback media URLs against SSRF (blocking private/loopback/link-local IPs), and writes assets to user-scoped Cloud Storage + Rights Ledger Entries.
+	C2PA Provenance Signer
+	Upgrades client-side C2PA-ready JSON sidecars to cryptographically verifiable EU AI Act Art. 50 credentials.
+	Signs exported MP4/thumbnail SHA-256 manifests using a Cloud KMS-backed X.509 signing key so provenance claims are tamper-evident and auditable.
+	DPDP Export & Erasure Worker
+	Completes self-serve data portability and irreversible deletion across backend systems.
+	Packages Projects, Rights Ledger Entries, Consent & Compliance Logs, and Cost Metering Records into a short-lived signed ZIP download; on deletion, revokes YouTube OAuth tokens, wipes Cloud Storage objects, and batch-deletes all Firestore subcollections under request.auth.uid == userId.
+	2. API Surface & Security Contract
+Every client-facing endpoint must enforce Authorization: Bearer <Firebase_ID_Token> and X-Firebase-AppCheck: <AppCheck_Token> before executing business logic.
+Endpoint
+	Method
+	Purpose
+	Key Invariants
+	/v1/youtube/oauth/exchange
+	POST
+	Exchange Android server-auth-code for YouTube OAuth tokens
+	Stores KMS-encrypted refresh token under users/{uid}/private_tokens/youtube; never returns refresh token to client.
+	/v1/youtube/upload-session
+	POST
+	Mint a YouTube Data API v3 resumable upload URI
+	Rejects request unless selfDeclaredMadeForKids is explicitly boolean, containsSyntheticMedia is set, and project passed YPP originality audit.
+	/v1/billing/play/verify
+	POST
+	Acknowledge & verify a Google Play subscription token
+	Calls Play Developer API (purchases.subscriptionsv2.get), acknowledges purchase, updates Firestore entitlement.
+	/v1/billing/play/rtdn
+	POST
+	Pub/Sub push endpoint for Play subscription renewals/cancellations
+	Verifies Google OIDC JWT on Pub/Sub push; deduplicates by messageId.
+	/v1/media/jobs
+	POST
+	Submit async AI video clip or BGM stem generation job
+	Verifies active fiat entitlement, writes pre-job USD estimate to Cost Metering Records, enforces per-user concurrency cap.
+	/v1/media/webhooks/:provider
+	POST
+	Receive completed video/BGM asset callbacks
+	Verifies raw-body HMAC signature + timestamp replay window (<= 5 min), SSRF-checks asset URL, logs commercial license to Rights Ledger.
+	/v1/compliance/c2pa/sign
+	POST
+	Sign MP4/thumbnail provenance manifest
+	Validates asset SHA-256 + Rights Ledger IDs; returns signed C2PA JUMBF/JSON assertion bundle.
+	/v1/compliance/dpdp/export
+	POST
+	Generate full user data export
+	Streams user-scoped Firestore subcollections into a 15-minute signed download URL.
+	/v1/compliance/dpdp/account
+	DELETE
+	Irreversible DPDP account erasure
+	Revokes YouTube OAuth token, deletes Storage objects, recursively deletes Firestore user tree, deletes Firebase Auth user.
+	3. Drop-In Vibe-Coding Prompt (creatorpulse-backend)
+Paste this into Cursor, Claude Code, Windsurf, or Google AI Studio inside a /backend directory (or companion repo) to build and validate the server layer:
+# ROLE & OBJECTIVE
+You are an autonomous Principal Backend & Cloud Security Engineer. Build, validate, and document the companion backend (`creatorpulse-backend`) for the **CreatorPulse Pro** Android studio using **TypeScript, Node.js 22, Firebase Cloud Functions (2nd Gen), Firestore (custom database ID via env), Cloud Storage, Cloud KMS, and Google Cloud Secret Manager**.
+
+**Effective Date:** `12/19/2026`
+
+---
+
+## OPERATING RULES (STRICT)
+1. **Zero Client-Side Secrets:** Never expose YouTube OAuth client secrets, YouTube refresh tokens, AI video/music provider keys, or Play Developer service account keys to the Android client. Read all secrets via Secret Manager / environment variables and maintain `.env.example` with dummy values only.
+2. **Auth & App Check Enforcement:** Every client-facing HTTPS function must verify both Firebase Auth ID tokens (`uid`) and Firebase App Check tokens (`enforceAppCheck: true`). Never trust a client-supplied `userId`—always derive `uid` from the verified token and scope all Firestore reads/writes to that `uid`.
+3. **Custom Firestore Database ID:** Initialize Firestore using `getFirestore(app, process.env.FIRESTORE_DATABASE_ID)` (never hardcode `(default)`). Match the Android app's user-scoped schema (`projects`, `rights_ledger`, `consent_logs`, `cost_metering`, plus server-only `entitlements` and `private_tokens`).
+4. **SSRF, Replay & Idempotency Guards:**
+  - Validate every outbound media download URL from AI provider webhooks: allow HTTPS only, resolve DNS before connecting, reject RFC1918 private, loopback, link-local (`169.254.0.0/16`), ULA, and multicast IPs, and disable unsafe redirects.
+  - Verify raw-body HMAC signatures and reject stale webhook timestamps (`> 300s`).
+  - Enforce idempotency keys on Play Billing RTDN events and media generation webhooks so retries never double-charge or duplicate Rights Ledger entries.
+5. **2026–2027 Statutory & Monetization Guardrails:**
+  - **YouTube Upload Gate:** `/v1/youtube/upload-session` must reject uploads missing explicit `selfDeclaredMadeForKids` (COPPA), `containsSyntheticMedia` (EU AI Act Art. 50 / YouTube disclosure), or a passing YPP originality/ad-suitability audit flag. Never stream multi-GB 4K120 video files through Cloud Functions memory—initiate the resumable upload session server-side and return the signed YouTube resumable upload URI so Android streams directly to YouTube.
+  - **Play Billing & Fiat Transparency:** Only server-verified Google Play Developer API receipts may activate production entitlements. Record transparent USD cost estimates in `cost_metering` before dispatching paid AI video/music jobs.
+  - **India DPDP Act Compliance:** Implement `/v1/compliance/dpdp/export` and `DELETE /v1/compliance/dpdp/account` with complete cascading cleanup (YouTube token revocation, Storage purge, Firestore recursive delete, Firebase Auth delete) and log revocable biometric voice consent updates immutably.
+  - **EU CRA & SBOM:** Include `SECURITY.md` with a 24-hour active-vulnerability triage workflow and configure CycloneDX SBOM generation (`@cyclonedx/cyclonedx-npm`) in `package.json`.
+
+---
+
+## IMPLEMENTATION SCOPE
+Build clean, modular TypeScript packages under `src/`:
+- `src/config/`: Zod-validated env schema (`FIRESTORE_DATABASE_ID`, `KMS_KEY_RESOURCE`, `YOUTUBE_CLIENT_ID`, etc.) and Secret Manager bindings.
+- `src/middleware/`: Auth + App Check verification, rate limiting, SSRF DNS/IP validator, raw-body HMAC verifier.
+- `src/youtube/`: KMS token envelope encryption/decryption, OAuth code exchange, YouTube Data API v3 resumable upload session initializer (`containsSyntheticMedia`, `selfDeclaredMadeForKids`, chapters, `< 2 MB` thumbnail upload helper).
+- `src/billing/`: Play Developer API `subscriptionsv2` verifier, purchase acknowledgement, Pub/Sub RTDN handler, Firestore entitlement writer.
+- `src/media/`: Pre-job USD fiat cost estimator/guard, async AI video/music provider adapter interface (with strict sandbox mock strictly behind `NODE_ENV=test`), signed webhook receiver, automatic Rights Ledger logging.
+- `src/compliance/`: C2PA manifest SHA-256 KMS signer, DPDP export builder, DPDP cascading account erasure worker.
+- `firestore.rules`: Strict rules enforcing `request.auth.uid == userId` on user subcollections while marking `entitlements` and `private_tokens` server-write-only (`allow write: if false`).
+
+---
+
+## VALIDATION SWEEP (ZERO-ERROR GATE)
+Run sequentially and fix every error before finishing:
+1. **Lint & Audit:** `npm run lint` and `npm audit --omit=dev`
+2. **Type-Check:** `npm run typecheck` (`tsc --noEmit`)
+3. **Tests:** `npm test` (Vitest/Jest unit tests covering SSRF IP/DNS blocking, YouTube upload policy gate rejecting missing COPPA/synthetic flags, Play Billing RTDN idempotency, HMAC signature verification, KMS mock envelope round-trip, and DPDP cascading deletion).
+4. **SBOM & Build:** `npm run sbom` (`cyclonedx-npm`) and `npm run build`
+
+## FINAL OUTPUT FORMAT
+Return only:
+1. **Files Created & Architecture Summary**
+2. **Firestore Security Rules Summary**
+3. **Validation Results** (exact commands and pass/fail outputs for Lint, Type-Check, Tests, SBOM, and Build)
+4. **Android Integration Checklist** (exact endpoints and headers for `CreatorPulse Pro` to call)
+
+If you'd like to start integrating right away, should I also draft the matching firestore.rules file for both the Android app and this backend so your database permissions are locked down from day one?

@@ -1,0 +1,229 @@
+﻿Below is a production-ready firestore.rules file tailored to CreatorPulse Pro's user-scoped schema—enforcing request.auth.uid == userId, server timestamps, bounded field sizes, and immutable creation timestamps—while locking down server-managed billing entitlements and encrypted OAuth tokens for the companion backend.
+firestore.rules
+rules_version = '2';
+
+service cloud.firestore {
+ match /databases/{database}/documents {
+
+   // =========================================================================
+   // HELPER FUNCTIONS
+   // =========================================================================
+
+   function isAuthenticated() {
+     return request.auth != null && request.auth.uid != null;
+   }
+
+   function isOwner(userId) {
+     return isAuthenticated() && request.auth.uid == userId;
+   }
+
+   function isValidString(val, minLen, maxLen) {
+     return val is string && val.size() >= minLen && val.size() <= maxLen;
+   }
+
+   function isNonNegativeNumber(val, maxVal) {
+     return val is number && val >= 0 && val <= maxVal;
+   }
+
+   function isServerTimestamp(ts) {
+     return ts is timestamp && ts == request.time;
+   }
+
+   function isCreatedAtImmutable() {
+     return request.resource.data.createdAt == resource.data.createdAt;
+   }
+
+   // =========================================================================
+   // SCHEMA VALIDATORS
+   // =========================================================================
+
+   function isValidUserProfile(data, isCreate) {
+     let allowedKeys = [
+       'displayName', 'email', 'photoUrl', 'ageAssured',
+       'preferredFormat', 'createdAt', 'updatedAt'
+     ];
+     return data.keys().hasOnly(allowedKeys)
+       && data.keys().hasAll(['createdAt', 'updatedAt'])
+       && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
+       && (!('email' in data) || isValidString(data.email, 3, 254))
+       && (!('photoUrl' in data) || isValidString(data.photoUrl, 0, 2048))
+       && (!('ageAssured' in data) || data.ageAssured is bool)
+       && (!('preferredFormat' in data) || data.preferredFormat in ['16:9', '9:16'])
+       && isServerTimestamp(data.updatedAt)
+       && (isCreate ? isServerTimestamp(data.createdAt) : isCreatedAtImmutable());
+   }
+
+   function isValidProject(data, isCreate) {
+     let allowedKeys = [
+       'title', 'niche', 'aspectRatio', 'targetFrameRate', 'scenes',
+       'seoMetadata', 'containsSyntheticMedia', 'selfDeclaredMadeForKids',
+       'originalityScore', 'adSuitabilityPassed', 'status',
+       'createdAt', 'updatedAt'
+     ];
+     let requiredKeys = [
+       'title', 'niche', 'aspectRatio', 'targetFrameRate', 'scenes',
+       'containsSyntheticMedia', 'selfDeclaredMadeForKids',
+       'originalityScore', 'status', 'createdAt', 'updatedAt'
+     ];
+     return data.keys().hasOnly(allowedKeys)
+       && data.keys().hasAll(requiredKeys)
+       && isValidString(data.title, 1, 200)
+       && isValidString(data.niche, 1, 100)
+       && data.aspectRatio in ['16:9', '9:16']
+       && data.targetFrameRate in [60, 120]
+       && data.scenes is list && data.scenes.size() <= 200
+       && (!('seoMetadata' in data) || (data.seoMetadata is map && data.seoMetadata.size() <= 20))
+       && data.containsSyntheticMedia is bool
+       && data.selfDeclaredMadeForKids is bool
+       && isNonNegativeNumber(data.originalityScore, 100)
+       && (!('adSuitabilityPassed' in data) || data.adSuitabilityPassed is bool)
+       && data.status in ['DRAFT', 'GENERATING', 'READY', 'RENDERED', 'PUBLISHED', 'ARCHIVED']
+       && isServerTimestamp(data.updatedAt)
+       && (isCreate ? isServerTimestamp(data.createdAt) : isCreatedAtImmutable());
+   }
+
+   function isValidRightsLedgerEntry(data) {
+     let allowedKeys = [
+       'projectId', 'assetType', 'sourceModelOrLicense',
+       'commercialRightsAttested', 'attributionNote', 'assetSha256', 'createdAt'
+     ];
+     let requiredKeys = [
+       'assetType', 'sourceModelOrLicense', 'commercialRightsAttested', 'createdAt'
+     ];
+     return data.keys().hasOnly(allowedKeys)
+       && data.keys().hasAll(requiredKeys)
+       && (!('projectId' in data) || isValidString(data.projectId, 1, 128))
+       && data.assetType in ['SCRIPT', 'VOICE', 'IMAGE', 'MUSIC', 'VIDEO']
+       && isValidString(data.sourceModelOrLicense, 1, 300)
+       && data.commercialRightsAttested is bool
+       && (!('attributionNote' in data) || isValidString(data.attributionNote, 0, 500))
+       && (!('assetSha256' in data) || isValidString(data.assetSha256, 64, 64))
+       && isServerTimestamp(data.createdAt);
+   }
+
+   function isValidConsentLog(data) {
+     let allowedKeys = [
+       'biometricVoiceConsent', 'processorDisclosureVersion',
+       'consentAction', 'consentScope', 'createdAt'
+     ];
+     let requiredKeys = [
+       'biometricVoiceConsent', 'processorDisclosureVersion',
+       'consentAction', 'createdAt'
+     ];
+     return data.keys().hasOnly(allowedKeys)
+       && data.keys().hasAll(requiredKeys)
+       && data.biometricVoiceConsent is bool
+       && isValidString(data.processorDisclosureVersion, 1, 64)
+       && data.consentAction in ['GRANTED', 'REVOKED', 'UPDATED']
+       && (!('consentScope' in data) || isValidString(data.consentScope, 1, 128))
+       && isServerTimestamp(data.createdAt);
+   }
+
+   function isValidCostMeteringRecord(data) {
+     let allowedKeys = [
+       'projectId', 'currency', 'textTokensUsd', 'ttsAudioUsd',
+       'imageRendersUsd', 'computeTimeUsd', 'totalEstimatedUsd', 'createdAt'
+     ];
+     let requiredKeys = [
+       'currency', 'textTokensUsd', 'ttsAudioUsd',
+       'imageRendersUsd', 'computeTimeUsd', 'totalEstimatedUsd', 'createdAt'
+     ];
+     return data.keys().hasOnly(allowedKeys)
+       && data.keys().hasAll(requiredKeys)
+       && (!('projectId' in data) || isValidString(data.projectId, 1, 128))
+       && data.currency == 'USD'
+       && isNonNegativeNumber(data.textTokensUsd, 1000)
+       && isNonNegativeNumber(data.ttsAudioUsd, 1000)
+       && isNonNegativeNumber(data.imageRendersUsd, 1000)
+       && isNonNegativeNumber(data.computeTimeUsd, 1000)
+       && isNonNegativeNumber(data.totalEstimatedUsd, 4000)
+       && isServerTimestamp(data.createdAt);
+   }
+
+   // =========================================================================
+   // USER-SCOPED COLLECTIONS
+   // =========================================================================
+
+   match /users/{userId} {
+     allow read: if isOwner(userId);
+     allow create: if isOwner(userId) && isValidUserProfile(request.resource.data, true);
+     allow update: if isOwner(userId) && isValidUserProfile(request.resource.data, false);
+     allow delete: if isOwner(userId);
+
+     // 1. Studio Projects & Storyboards
+     match /projects/{projectId} {
+       allow read: if isOwner(userId);
+       allow create: if isOwner(userId) && isValidProject(request.resource.data, true);
+       allow update: if isOwner(userId) && isValidProject(request.resource.data, false);
+       allow delete: if isOwner(userId);
+     }
+
+     // 2. Commercial-Rights Asset Ledger (Append-only; delete permitted for DPDP erasure)
+     match /rights_ledger/{entryId} {
+       allow read: if isOwner(userId);
+       allow create: if isOwner(userId) && isValidRightsLedgerEntry(request.resource.data);
+       allow update: if false;
+       allow delete: if isOwner(userId);
+     }
+
+     // 3. DPDP Consent & Compliance Audit Logs (Append-only; delete permitted for DPDP erasure)
+     match /consent_logs/{logId} {
+       allow read: if isOwner(userId);
+       allow create: if isOwner(userId) && isValidConsentLog(request.resource.data);
+       allow update: if false;
+       allow delete: if isOwner(userId);
+     }
+
+     // 4. Pre-Job USD Fiat Cost Metering Records (Append-only; delete permitted for DPDP erasure)
+     match /cost_metering/{recordId} {
+       allow read: if isOwner(userId);
+       allow create: if isOwner(userId) && isValidCostMeteringRecord(request.resource.data);
+       allow update: if false;
+       allow delete: if isOwner(userId);
+     }
+
+     // 5. Server-Verified Play Billing Entitlements (Client read-only; backend Admin SDK writes)
+     match /entitlements/{entitlementId} {
+       allow read: if isOwner(userId);
+       allow write: if false;
+     }
+
+     // 6. Async AI Video/BGM Job Status (Client read-only; backend Admin SDK writes)
+     match /media_jobs/{jobId} {
+       allow read: if isOwner(userId);
+       allow write: if false;
+     }
+
+     // 7. KMS-Encrypted YouTube OAuth Refresh Tokens (Strictly server-only; zero client access)
+     match /private_tokens/{tokenId} {
+       allow read, write: if false;
+     }
+   }
+
+   // =========================================================================
+   // DEFAULT DENY ALL OTHER PATHS
+   // =========================================================================
+
+   match /{document=**} {
+     allow read, write: if false;
+   }
+ }
+}
+
+Custom Database Deployment (firebase.json)
+Because CreatorPulse Pro uses a provisioned custom Firestore database ID rather than (default), bind the rules explicitly to that database ID in firebase.json so firebase deploy --only firestore:rules targets the right instance:
+{
+ "firestore": [
+   {
+     "database": "<YOUR_CUSTOM_FIRESTORE_DATABASE_ID>",
+     "rules": "firestore.rules",
+     "indexes": "firestore.indexes.json"
+   }
+ ]
+}
+
+Key Design Decisions Built Into These Rules
+* Append-Only Compliance Trails: rights_ledger, consent_logs, and cost_metering disallow client update operations so commercial-rights attestations, DPDP voice-biometric consent revocations, and pre-job USD cost logs cannot be retroactively altered, while delete remains permitted to support scoped DPDP self-serve account erasure.
+* Strict Client/Server Privilege Split: entitlements and media_jobs are client read-only (blocking forged pro subscriptions in release builds), and private_tokens denies both client reads and writes so KMS-encrypted YouTube refresh tokens never leave Cloud Functions.
+* Timestamp Integrity: Every write requires FieldValue.serverTimestamp() (== request.time), and projects enforces immutable createdAt on updates. Make sure the Android repository sets createdAt and updatedAt via FieldValue.serverTimestamp() on creation (and preserves createdAt while updating updatedAt via FieldValue.serverTimestamp() on edits), otherwise Firestore will reject the write with PERMISSION_DENIED.
+Would you like a @firebase/rules-unit-testing Vitest suite next so your coding agent can automatically verify all allow/deny cases in CI before deploying?

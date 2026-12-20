@@ -1,0 +1,52 @@
+﻿CreatorPulse Pro translates the original desktop/FFmpeg pipeline into an Android-native Jetpack Media3 + Firebase AI Logic studio, and most of the architecture is solid—especially the hardware MediaCodecList pre-check, dual 120/60 FPS export profiles, and user-scoped Firestore compliance schema. Before approving the build, however, there are six engineering and compliance gaps between implementation_plan (15).md and your strict 4K @ 120 FPS (8-bit) + 2026–2027 compliance rules.
+Audit: CreatorPulse Pro Plan vs. Strict Spec
+Area
+	Status in implementation_plan (15).md
+	Gap to Close Before Building
+	Dual 4K120 / 4K60 Export
+	Uses Jetpack Media3 Transformer (Composition, Presentation, FrameDropEffect) with MediaCodecList ceiling checks and MediaExtractor verification.
+	Missing explicit HDR-to-SDR tone-mapping (HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL), closed-GOP keyframe interval, and SDR target bitrate enforcement (53–68 Mbps for 4K60).
+	Audio Loudness (-14 LUFS)
+	Shows a -14 LUFS loudness badge on generated voiceovers.
+	No actual Media3 AudioProcessor (ITU-R BS.1770 loudness normalizer + -1.0 dBTP true-peak limiter) or 48 kHz stereo AAC-LC 384 kbps output configuration is specified.
+	Video Synthesis & Motion
+	Generates scripts, TTS voiceovers, and 1K–4K keyframes/thumbnails via Firebase AI Logic, plus Photo Picker B-roll and BGM cues; external AI video/music endpoints are out of scope.
+	Without Media3 OpenGL GlEffect motion transforms (smooth 120 FPS Ken Burns, parallax, transitions, and animated captions), generated keyframes risk exporting as static slideshows—which triggers YouTube's "inauthentic content" demonetization.
+	Thumbnail < 2 MB Limit
+	Exports 1K/2K/4K artwork with YouTube thumbnail safe-zone overlays.
+	Uncompressed 4K PNGs routinely exceed YouTube's 2 MB custom thumbnail upload cap; needs a dual export (4K master PNG + auto-compressed < 2 MB JPEG/PNG).
+	EU AI Act Art. 50 Provenance
+	Exports a C2PA-ready provenance JSON via FileProvider and tracks containsSyntheticMedia.
+	A standalone JSON sidecar is stripped when users upload MP4s/thumbnails directly to YouTube; needs embedded MP4/XMP provenance metadata plus an optional durable visual/audio synthetic marker.
+	Monetization, CRA & Hardening
+	Uses USD pre-render fiat cost metering, debug-only billing previews, DPDP biometric consent, and data export/deletion.
+	Missing Google Play Billing (BillingClient acknowledgement/restoration), allowBackup="false" / extraction rules, R8 release shrinking, SECURITY.md (CRA 24h triage), and CycloneDX Gradle SBOM generation.
+	Key Technical Caveats to Watch
+* Android 10-Bit HDR Camera Contamination: Because creators can import local B-roll via the Photo Picker, modern Android phones frequently shoot 10-bit HLG/HDR10 clips. If Media3 Transformer is not explicitly configured to tone-map HDR inputs to 8-bit SDR BT.709, the export can silently produce washed-out colors or 10-bit output instead of 8-bit yuv420p.
+* No Real-Time FFmpeg on Device: Skipping native FFmpeg avoids APK bloat and Play policy issues, so all visual polish (dynamic motion on AI keyframes, animated word-level captions, audio ducking between TTS and BGM, and -14 LUFS mastering) must be implemented natively with Media3 GlEffect / OverlayEffect and custom AudioProcessor chains.
+* Pinned Model Identifiers: The plan specifies environment-provided Firebase AI Logic model strings (gemini-4-hydrogen, gemini-4-carbon, gemini-4-neon, gemini-3.5-flash-lite, gemini-nano-banana-2.1, gemini-3-pro-image, gemini-3.8-flash-tts). Keep those exact identifiers only if they resolve cleanly in your build environment's Firebase AI Logic catalog, and surface raw HTTP/model-not-found errors rather than falling back to canned templates.
+Drop-In Revision Prompt for Your Android AI Coding Agent
+Paste the block below directly into your vibe-coding session before approving the build (or as your next prompt) so the agent updates implementation_plan (15).md and enforces Android/Gradle/Media3 checks rather than desktop FFmpeg/Stripe tooling:
+Before executing the CreatorPulse Pro build, update the architecture and enforce these exact Android / Media3 / compliance invariants during implementation and validation:
+
+1. **Strict 8-Bit SDR & Motion Integrity in Jetpack Media3 (`render/`):**
+  - Configure `Composition.Builder().setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)` so 10-bit HDR Photo Picker clips never break 8-bit SDR (`BT.709`) output.
+  - Configure `DefaultEncoderFactory` / `VideoEncoderSettings` with explicit closed-GOP keyframe intervals (0.5s: `-g 60` at 120 fps, `-g 30` at 60 fps) and deterministic target bitrates (`53–68 Mbps` for 4K60 YouTube Delivery; scaled appropriately for 4K120 master when hardware-supported).
+  - Implement procedural 120 FPS OpenGL motion effects (`GlEffect` smooth Ken Burns zoom/pan, crossfades, and `OverlayEffect` animated word-level captions) on generated 4K keyframes so scenes are never static slideshows (protecting YPP originality).
+  - Post-export `MediaExtractor` / `MediaFormat` assertion gate must verify exact width, height, frame rate, `COLOR_STANDARD_BT709`, 8-bit SDR profile, and audio `48 kHz` stereo before marking an export "Verified".
+
+2. **Real `-14.0 LUFS` Audio Mastering DSP (`audio/`):**
+  - Do not make `-14 LUFS` a cosmetic badge. Implement a Media3 `AudioProcessor` (or two-pass PCM normalizer on local TTS/BGM WAV intermediates) enforcing `-14.0 LUFS` integrated loudness, `<= -1.0 dBTP` true-peak limiting, BGM ducking under narration, and `48 kHz` stereo AAC-LC `384 kbps` muxing.
+
+3. **Thumbnail `< 2 MB` Enforcement & Embedded Provenance (`compliance/`):**
+  - Export thumbnails in two files: `thumb_4k_master.png` (`3840×2160`) and `thumb_youtube_ready.jpg` (iteratively quality-tuned to strictly `<= 2,000,000` bytes with safe-zone preview).
+  - In addition to the C2PA-ready JSON sidecar, embed synthetic-media provenance tags (`containsSyntheticMedia`, model IDs, UTC timestamp, rights-ledger hash) directly into MP4 metadata (`Mp4TimestampData` / `MdtaMetadataEntry`) and JPEG/PNG EXIF/XMP headers, plus an optional toggleable EU AI Act Art. 50 watermark overlay.
+
+4. **Android Monetization, Release Hardening & CRA/SBOM (`billing/`, `app/build.gradle.kts`):**
+  - Wire Google Play Billing (`BillingClient`) real-fiat subscription purchase, server/client acknowledgement, and purchase restoration, gating any local entitlement preview strictly behind `BuildConfig.DEBUG`.
+  - Harden `AndroidManifest.xml` (`android:allowBackup="false"`, scoped `dataExtractionRules`), enable R8 minification + mapping output for `release`, add `SECURITY.md` (EU CRA 24-hour vulnerability triage), and add the CycloneDX Gradle plugin (`cyclonedxBom`) to generate an SBOM artifact.
+
+5. **Android Zero-Error Validation Gate:**
+  - Run and report exact outputs for `./gradlew lintDebug`, `./gradlew compileDebugKotlin testDebugUnitTest` (covering YPP originality scoring, SSRF URL guards, LUFS gain math, thumbnail `<= 2 MB` compression, DPDP consent/erasure, and billing state gating), `./gradlew cyclonedxBom`, and `./gradlew assembleDebug assembleRelease`.
+
+Would you like me to also write a lightweight backend spec (Cloud Functions / FastAPI) to handle the parts Android cannot safely do alone—direct YouTube Data API v3 resumable uploads, AI video/music generation webhooks, and Play Billing receipt verification?

@@ -1,0 +1,6 @@
+{
+  "name": "CreatorPulse Pro",
+  "description": "Multimodal AI YouTube Video Studio with Media3 4K export, -14 LUFS mastering, and 2026-2027 compliance guardrails",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

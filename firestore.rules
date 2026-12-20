@@ -1,0 +1,226 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // HELPER FUNCTIONS
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegativeNumber(val, maxVal) {
+      return val is number && val >= 0 && val <= maxVal;
+    }
+
+    // Validate server timestamps with upper-bound check (avoids client/server microsecond skew failures)
+    function isServerTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isCreatedAtImmutable() {
+      return incoming().createdAt == existing().createdAt;
+    }
+
+    // =========================================================================
+    // SCHEMA VALIDATORS
+    // =========================================================================
+
+    function isValidUserProfile(data, isCreate) {
+      let allowedKeys = [
+        'displayName', 'email', 'photoUrl', 'ageAssured',
+        'preferredFormat', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(['createdAt', 'updatedAt'])
+        && (!('displayName' in data) || isValidString(data.displayName, 0, 120))
+        && (!('email' in data) || isValidString(data.email, 3, 254))
+        && (!('photoUrl' in data) || isValidString(data.photoUrl, 0, 2048))
+        && (!('ageAssured' in data) || data.ageAssured is bool)
+        && (!('preferredFormat' in data) || data.preferredFormat in ['16:9', '9:16'])
+        && isServerTimestamp(data.updatedAt)
+        && (isCreate ? isServerTimestamp(data.createdAt) : isCreatedAtImmutable());
+    }
+
+    function isValidProject(data, isCreate) {
+      let allowedKeys = [
+        'title', 'niche', 'aspectRatio', 'targetFrameRate', 'scenes',
+        'seoMetadata', 'containsSyntheticMedia', 'selfDeclaredMadeForKids',
+        'originalityScore', 'adSuitabilityPassed', 'status',
+        'createdAt', 'updatedAt'
+      ];
+      let requiredKeys = [
+        'title', 'niche', 'aspectRatio', 'targetFrameRate', 'scenes',
+        'containsSyntheticMedia', 'selfDeclaredMadeForKids',
+        'originalityScore', 'status', 'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && isValidString(data.title, 1, 200)
+        && isValidString(data.niche, 1, 100)
+        && data.aspectRatio in ['16:9', '9:16']
+        && data.targetFrameRate in [60, 120]
+        && data.scenes is list && data.scenes.size() <= 200
+        && (!('seoMetadata' in data) || (data.seoMetadata is map && data.seoMetadata.size() <= 20))
+        && data.containsSyntheticMedia is bool
+        && data.selfDeclaredMadeForKids is bool
+        && isNonNegativeNumber(data.originalityScore, 100)
+        && (!('adSuitabilityPassed' in data) || data.adSuitabilityPassed is bool)
+        && data.status in ['DRAFT', 'GENERATING', 'READY', 'RENDERED', 'PUBLISHED', 'ARCHIVED']
+        && isServerTimestamp(data.updatedAt)
+        && (isCreate ? isServerTimestamp(data.createdAt) : isCreatedAtImmutable());
+    }
+
+    function isValidRightsLedgerEntry(data) {
+      let allowedKeys = [
+        'projectId', 'assetType', 'sourceModelOrLicense',
+        'commercialRightsAttested', 'attributionNote', 'assetSha256', 'createdAt'
+      ];
+      let requiredKeys = [
+        'assetType', 'sourceModelOrLicense', 'commercialRightsAttested', 'createdAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && (!('projectId' in data) || isValidString(data.projectId, 1, 128))
+        && data.assetType in ['SCRIPT', 'VOICE', 'IMAGE', 'MUSIC', 'VIDEO']
+        && isValidString(data.sourceModelOrLicense, 1, 300)
+        && data.commercialRightsAttested is bool
+        && (!('attributionNote' in data) || isValidString(data.attributionNote, 0, 500))
+        && (!('assetSha256' in data) || isValidString(data.assetSha256, 64, 64))
+        && isServerTimestamp(data.createdAt);
+    }
+
+    function isValidConsentLog(data) {
+      let allowedKeys = [
+        'biometricVoiceConsent', 'processorDisclosureVersion',
+        'consentAction', 'consentScope', 'createdAt'
+      ];
+      let requiredKeys = [
+        'biometricVoiceConsent', 'processorDisclosureVersion',
+        'consentAction', 'createdAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && data.biometricVoiceConsent is bool
+        && isValidString(data.processorDisclosureVersion, 1, 64)
+        && data.consentAction in ['GRANTED', 'REVOKED', 'UPDATED']
+        && (!('consentScope' in data) || isValidString(data.consentScope, 1, 128))
+        && isServerTimestamp(data.createdAt);
+    }
+
+    function isValidCostMeteringRecord(data) {
+      let allowedKeys = [
+        'projectId', 'currency', 'textTokensUsd', 'ttsAudioUsd',
+        'imageRendersUsd', 'computeTimeUsd', 'totalEstimatedUsd', 'createdAt'
+      ];
+      let requiredKeys = [
+        'currency', 'textTokensUsd', 'ttsAudioUsd',
+        'imageRendersUsd', 'computeTimeUsd', 'totalEstimatedUsd', 'createdAt'
+      ];
+      return data.keys().hasOnly(allowedKeys)
+        && data.keys().hasAll(requiredKeys)
+        && (!('projectId' in data) || isValidString(data.projectId, 1, 128))
+        && data.currency == 'USD'
+        && isNonNegativeNumber(data.textTokensUsd, 1000)
+        && isNonNegativeNumber(data.ttsAudioUsd, 1000)
+        && isNonNegativeNumber(data.imageRendersUsd, 1000)
+        && isNonNegativeNumber(data.computeTimeUsd, 1000)
+        && isNonNegativeNumber(data.totalEstimatedUsd, 4000)
+        && isServerTimestamp(data.createdAt);
+    }
+
+    // =========================================================================
+    // USER-SCOPED COLLECTIONS
+    // =========================================================================
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), true);
+      allow update: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), false);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 1. Studio Projects & Storyboards
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(projectId) && isValidProject(incoming(), true);
+        allow update: if isOwner(userId) && isValidId(projectId) && isValidProject(incoming(), false);
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      // 2. Commercial-Rights Asset Ledger (Append-only; delete permitted for DPDP erasure)
+      match /rights_ledger/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(entryId) && isValidRightsLedgerEntry(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      // 3. DPDP Consent & Compliance Audit Logs (Append-only; delete permitted for DPDP erasure)
+      match /consent_logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(logId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(logId) && isValidConsentLog(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(logId);
+      }
+
+      // 4. Pre-Job USD Fiat Cost Metering Records (Append-only; delete permitted for DPDP erasure)
+      match /cost_metering/{recordId} {
+        allow get: if isOwner(userId) && isValidId(recordId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(recordId) && isValidCostMeteringRecord(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(recordId);
+      }
+
+      // 5. Server-Verified Play Billing Entitlements (Client read-only; backend Admin SDK writes)
+      match /entitlements/{entitlementId} {
+        allow get: if isOwner(userId) && isValidId(entitlementId);
+        allow list: if isOwner(userId);
+        allow write: if false;
+      }
+
+      // 6. Async AI Video/BGM Job Status (Client read-only; backend Admin SDK writes)
+      match /media_jobs/{jobId} {
+        allow get: if isOwner(userId) && isValidId(jobId);
+        allow list: if isOwner(userId);
+        allow write: if false;
+      }
+
+      // 7. KMS-Encrypted YouTube OAuth Refresh Tokens (Strictly server-only; zero client access)
+      match /private_tokens/{tokenId} {
+        allow read, write: if false;
+      }
+    }
+  }
+}

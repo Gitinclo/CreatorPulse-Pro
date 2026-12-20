@@ -1,0 +1,450 @@
+﻿Install the rules test dependencies and run the suite inside the Firestore emulator using firebase emulators:exec so the emulator starts, executes every allow/deny assertion, and exits cleanly in CI:
+npm install --save-dev @firebase/rules-unit-testing firebase vitest
+
+1. Vitest Security Rules Suite (tests/firestore.rules.test.ts)
+This suite covers every collection and invariant in CreatorPulse Pro's user-scoped Firestore hierarchy—owner isolation, server timestamps, immutable createdAt, bounded fields, append-only compliance trails, server-only billing entitlements, and zero-client-access OAuth tokens.
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+ assertFails,
+ assertSucceeds,
+ initializeTestEnvironment,
+ type RulesTestEnvironment,
+} from '@firebase/rules-unit-testing';
+import {
+ deleteDoc,
+ doc,
+ getDoc,
+ serverTimestamp,
+ setDoc,
+ Timestamp,
+ updateDoc,
+ type Firestore,
+} from 'firebase/firestore';
+import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest';
+
+const PROJECT_ID = 'demo-creatorpulse-pro-rules';
+const RULES_PATH = resolve(process.cwd(), 'firestore.rules');
+
+let testEnv: RulesTestEnvironment;
+
+function dbFor(uid?: string): Firestore {
+ const ctx = uid
+   ? testEnv.authenticatedContext(uid)
+   : testEnv.unauthenticatedContext();
+ return ctx.firestore() as unknown as Firestore;
+}
+
+function validProjectPayload(overrides: Record<string, unknown> = {}) {
+ return {
+   title: '4K 120 FPS Camera Workflow Breakdown',
+   niche: 'Filmmaking & Tech',
+   aspectRatio: '16:9',
+   targetFrameRate: 120,
+   scenes: [
+     { id: 'scene-1', narration: 'Hook narration', durationSec: 8 },
+   ],
+   seoMetadata: {
+     tags: ['4k120', 'creator', 'youtube'],
+   },
+   containsSyntheticMedia: true,
+   selfDeclaredMadeForKids: false,
+   originalityScore: 92,
+   adSuitabilityPassed: true,
+   status: 'DRAFT',
+   createdAt: serverTimestamp(),
+   updatedAt: serverTimestamp(),
+   ...overrides,
+ };
+}
+
+beforeAll(async () => {
+ testEnv = await initializeTestEnvironment({
+   projectId: PROJECT_ID,
+   firestore: {
+     host: '127.0.0.1',
+     port: 8080,
+     rules: readFileSync(RULES_PATH, 'utf8'),
+   },
+ });
+});
+
+beforeEach(async () => {
+ await testEnv.clearFirestore();
+});
+
+afterAll(async () => {
+ await testEnv.cleanup();
+});
+
+describe('Default Deny & Unauthenticated Access', () => {
+ it('denies unauthenticated reads and writes across user and root paths', async () => {
+   const anonDb = dbFor();
+
+   await assertFails(getDoc(doc(anonDb, 'users/alice')));
+   await assertFails(
+     setDoc(doc(anonDb, 'users/alice'), {
+       displayName: 'Anon',
+       createdAt: serverTimestamp(),
+       updatedAt: serverTimestamp(),
+     }),
+   );
+   await assertFails(getDoc(doc(anonDb, 'users/alice/projects/proj-1')));
+   await assertFails(
+     setDoc(doc(anonDb, 'arbitrary_collection/doc-1'), { hello: 'world' }),
+   );
+ });
+});
+
+describe('User Profile (/users/{userId})', () => {
+ it('allows owner to create and update profile while preserving createdAt', async () => {
+   const aliceDb = dbFor('alice');
+   const profileRef = doc(aliceDb, 'users/alice');
+
+   await assertSucceeds(
+     setDoc(profileRef, {
+       displayName: 'Alice Creator',
+       email: 'alice@example.com',
+       ageAssured: true,
+       preferredFormat: '16:9',
+       createdAt: serverTimestamp(),
+       updatedAt: serverTimestamp(),
+     }),
+   );
+
+   await assertSucceeds(getDoc(profileRef));
+
+   await assertSucceeds(
+     updateDoc(profileRef, {
+       preferredFormat: '9:16',
+       updatedAt: serverTimestamp(),
+     }),
+   );
+ });
+
+ it('rejects forged timestamps, privilege fields, createdAt mutation, and cross-user access', async () => {
+   const aliceDb = dbFor('alice');
+   const bobDb = dbFor('bob');
+
+   // Forged client timestamp
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice'), {
+       displayName: 'Alice',
+       createdAt: Timestamp.fromDate(new Date('2025-01-01T00:00:00Z')),
+       updatedAt: serverTimestamp(),
+     }),
+   );
+
+   // Unknown privilege-escalation field
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice'), {
+       displayName: 'Alice',
+       isAdmin: true,
+       createdAt: serverTimestamp(),
+       updatedAt: serverTimestamp(),
+     }),
+   );
+
+   // Seed valid profile to test update immutability & Bob isolation
+   await assertSucceeds(
+     setDoc(doc(aliceDb, 'users/alice'), {
+       displayName: 'Alice',
+       createdAt: serverTimestamp(),
+       updatedAt: serverTimestamp(),
+     }),
+   );
+
+   // Mutating createdAt must fail
+   await assertFails(
+     updateDoc(doc(aliceDb, 'users/alice'), {
+       createdAt: Timestamp.fromDate(new Date('2024-01-01T00:00:00Z')),
+       updatedAt: serverTimestamp(),
+     }),
+   );
+
+   // Cross-user read/write/delete must fail
+   await assertFails(getDoc(doc(bobDb, 'users/alice')));
+   await assertFails(
+     updateDoc(doc(bobDb, 'users/alice'), {
+       displayName: 'Hijacked',
+       updatedAt: serverTimestamp(),
+     }),
+   );
+   await assertFails(deleteDoc(doc(bobDb, 'users/alice')));
+ });
+});
+
+describe('Projects (/users/{userId}/projects/{projectId})', () => {
+ it('allows valid 4K 120/60 FPS project lifecycle for owner', async () => {
+   const aliceDb = dbFor('alice');
+   const projectRef = doc(aliceDb, 'users/alice/projects/proj-1');
+
+   await assertSucceeds(setDoc(projectRef, validProjectPayload()));
+   await assertSucceeds(getDoc(projectRef));
+   await assertSucceeds(
+     updateDoc(projectRef, {
+       targetFrameRate: 60,
+       status: 'RENDERED',
+       updatedAt: serverTimestamp(),
+     }),
+   );
+   await assertSucceeds(deleteDoc(projectRef));
+ });
+
+ it('rejects invalid frame rates, missing COPPA/synthetic flags, out-of-range scores, and cross-user writes', async () => {
+   const aliceDb = dbFor('alice');
+   const bobDb = dbFor('bob');
+
+   // Unsupported frame rate (must be 60 or 120)
+   await assertFails(
+     setDoc(
+       doc(aliceDb, 'users/alice/projects/bad-fps'),
+       validProjectPayload({ targetFrameRate: 30 }),
+     ),
+   );
+
+   // Missing explicit COPPA selfDeclaredMadeForKids flag
+   const missingCoppa = validProjectPayload();
+   delete (missingCoppa as Record<string, unknown>).selfDeclaredMadeForKids;
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice/projects/no-coppa'), missingCoppa),
+   );
+
+   // Originality score > 100
+   await assertFails(
+     setDoc(
+       doc(aliceDb, 'users/alice/projects/bad-score'),
+       validProjectPayload({ originalityScore: 105 }),
+     ),
+   );
+
+   // Bob writing into Alice's projects
+   await assertFails(
+     setDoc(doc(bobDb, 'users/alice/projects/bob-inject'), validProjectPayload()),
+   );
+ });
+});
+
+describe('Append-Only Compliance Trails (rights_ledger, consent_logs, cost_metering)', () => {
+ it('allows create and owner delete (DPDP erasure), but denies client updates on rights_ledger', async () => {
+   const aliceDb = dbFor('alice');
+   const bobDb = dbFor('bob');
+   const ref = doc(aliceDb, 'users/alice/rights_ledger/entry-1');
+
+   await assertSucceeds(
+     setDoc(ref, {
+       projectId: 'proj-1',
+       assetType: 'VOICE',
+       sourceModelOrLicense: 'gemini-3.8-flash-tts (Commercial API Terms)',
+       commercialRightsAttested: true,
+       assetSha256: 'a'.repeat(64),
+       createdAt: serverTimestamp(),
+     }),
+   );
+
+   // Tampering via update must fail
+   await assertFails(
+     updateDoc(ref, { commercialRightsAttested: false }),
+   );
+
+   // Invalid SHA-256 length must fail
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice/rights_ledger/bad-sha'), {
+       assetType: 'IMAGE',
+       sourceModelOrLicense: 'gemini-nano-banana-2.1',
+       commercialRightsAttested: true,
+       assetSha256: 'too-short',
+       createdAt: serverTimestamp(),
+     }),
+   );
+
+   // Cross-user read/delete must fail
+   await assertFails(getDoc(doc(bobDb, 'users/alice/rights_ledger/entry-1')));
+   await assertFails(deleteDoc(doc(bobDb, 'users/alice/rights_ledger/entry-1')));
+
+   // Owner delete (DPDP erasure) must succeed
+   await assertSucceeds(deleteDoc(ref));
+ });
+
+ it('enforces append-only DPDP consent_logs', async () => {
+   const aliceDb = dbFor('alice');
+   const ref = doc(aliceDb, 'users/alice/consent_logs/log-1');
+
+   await assertSucceeds(
+     setDoc(ref, {
+       biometricVoiceConsent: true,
+       processorDisclosureVersion: '2026.12',
+       consentAction: 'GRANTED',
+       consentScope: 'voice_synthesis',
+       createdAt: serverTimestamp(),
+     }),
+   );
+
+   await assertFails(
+     updateDoc(ref, { biometricVoiceConsent: false }),
+   );
+   await assertSucceeds(deleteDoc(ref));
+ });
+
+ it('enforces USD fiat-only bounds and append-only immutability on cost_metering', async () => {
+   const aliceDb = dbFor('alice');
+   const ref = doc(aliceDb, 'users/alice/cost_metering/meter-1');
+
+   await assertSucceeds(
+     setDoc(ref, {
+       projectId: 'proj-1',
+       currency: 'USD',
+       textTokensUsd: 0.04,
+       ttsAudioUsd: 0.12,
+       imageRendersUsd: 0.25,
+       computeTimeUsd: 0.08,
+       totalEstimatedUsd: 0.49,
+       createdAt: serverTimestamp(),
+     }),
+   );
+
+   // Non-fiat / virtual currency rejected
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice/cost_metering/bad-currency'), {
+       currency: 'GEMS',
+       textTokensUsd: 0,
+       ttsAudioUsd: 0,
+       imageRendersUsd: 0,
+       computeTimeUsd: 0,
+       totalEstimatedUsd: 0,
+       createdAt: serverTimestamp(),
+     }),
+   );
+
+   // Client update rejected
+   await assertFails(updateDoc(ref, { totalEstimatedUsd: 0 }));
+
+   // Owner delete (DPDP erasure) allowed
+   await assertSucceeds(deleteDoc(ref));
+ });
+});
+
+describe('Server-Managed Collections (entitlements, media_jobs, private_tokens)', () => {
+ beforeEach(async () => {
+   await testEnv.withSecurityRulesDisabled(async (ctx) => {
+     const adminDb = ctx.firestore() as unknown as Firestore;
+
+     await setDoc(doc(adminDb, 'users/alice/entitlements/play_pro'), {
+       tier: 'PRO',
+       active: true,
+       verifiedAt: serverTimestamp(),
+     });
+
+     await setDoc(doc(adminDb, 'users/alice/media_jobs/job-1'), {
+       status: 'COMPLETED',
+       outputPath: 'users/alice/media/clip-1.mp4',
+     });
+
+     await setDoc(doc(adminDb, 'users/alice/private_tokens/youtube'), {
+       encryptedRefreshToken: 'kms-ciphertext-blob',
+     });
+   });
+ });
+
+ it('allows owner read-only access to entitlements and media_jobs, blocking all client writes', async () => {
+   const aliceDb = dbFor('alice');
+   const bobDb = dbFor('bob');
+
+   // Owner can read
+   await assertSucceeds(getDoc(doc(aliceDb, 'users/alice/entitlements/play_pro')));
+   await assertSucceeds(getDoc(doc(aliceDb, 'users/alice/media_jobs/job-1')));
+
+   // Owner cannot forge, modify, or delete entitlements or jobs
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice/entitlements/forged'), {
+       tier: 'ENTERPRISE',
+       active: true,
+     }),
+   );
+   await assertFails(
+     updateDoc(doc(aliceDb, 'users/alice/entitlements/play_pro'), { tier: 'ULTRA' }),
+   );
+   await assertFails(deleteDoc(doc(aliceDb, 'users/alice/entitlements/play_pro')));
+   await assertFails(
+     updateDoc(doc(aliceDb, 'users/alice/media_jobs/job-1'), { status: 'HACKED' }),
+   );
+
+   // Bob cannot read Alice's entitlements or jobs
+   await assertFails(getDoc(doc(bobDb, 'users/alice/entitlements/play_pro')));
+   await assertFails(getDoc(doc(bobDb, 'users/alice/media_jobs/job-1')));
+ });
+
+ it('denies all client reads and writes to private_tokens', async () => {
+   const aliceDb = dbFor('alice');
+   const bobDb = dbFor('bob');
+
+   await assertFails(getDoc(doc(aliceDb, 'users/alice/private_tokens/youtube')));
+   await assertFails(
+     setDoc(doc(aliceDb, 'users/alice/private_tokens/youtube'), {
+       encryptedRefreshToken: 'overwrite',
+     }),
+   );
+   await assertFails(deleteDoc(doc(aliceDb, 'users/alice/private_tokens/youtube')));
+   await assertFails(getDoc(doc(bobDb, 'users/alice/private_tokens/youtube')));
+ });
+});
+
+2. Vitest Config, Package Scripts & CI Gate
+Add a single-threaded Vitest config (vitest.rules.config.ts) so parallel workers never race against testEnv.clearFirestore():
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+ test: {
+   include: ['tests/firestore.rules.test.ts'],
+   fileParallelism: false,
+   sequence: {
+     concurrent: false,
+   },
+   testTimeout: 15_000,
+   hookTimeout: 15_000,
+ },
+});
+
+Add the emulator runner script to package.json:
+{
+ "scripts": {
+   "test:rules": "firebase emulators:exec --only firestore --project demo-creatorpulse-pro-rules \"npx vitest run --config vitest.rules.config.ts\""
+ }
+}
+
+GitHub Actions CI Workflow (.github/workflows/firestore-rules.yml)
+The Firebase Firestore emulator requires a Java runtime (JDK 21) plus Node.js 22:
+name: Firestore Security Rules CI
+
+on:
+ pull_request:
+   paths:
+     - 'firestore.rules'
+     - 'firebase.json'
+     - 'tests/firestore.rules.test.ts'
+     - 'vitest.rules.config.ts'
+ push:
+   branches: [main]
+
+jobs:
+ test-firestore-rules:
+   runs-on: ubuntu-latest
+   steps:
+     - uses: actions/checkout@v4
+
+     - uses: actions/setup-node@v4
+       with:
+         node-version: 22
+         cache: npm
+
+     - uses: actions/setup-java@v4
+       with:
+         distribution: temurin
+         java-version: 21
+
+     - run: npm ci
+     - run: npm install -g firebase-tools
+     - run: npm run test:rules
+
+One Practical Tip for Local Runs
+Make sure firebase.json declares "emulators": { "firestore": { "host": "127.0.0.1", "port": 8080 } } so Node 22 does not resolve localhost to IPv6 ::1 and trigger ECONNREFUSED. Once npm run test:rules passes locally and in GitHub Actions, your rules are verified end-to-end before every deployment.
